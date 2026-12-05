@@ -17,7 +17,11 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef } from "react";
-import { SUPPORTED_LANGUAGES, getLanguageByCode } from "@/lib/languages";
+import {
+  SUPPORTED_LANGUAGES,
+  SHORTLIST_LANGUAGES,
+  getLanguageByCode,
+} from "@/lib/languages";
 
 interface LanguageSelectorProps {
   sessionId: string;
@@ -37,7 +41,7 @@ export default function LanguageSelector({
   disabled = false,
   allowedLanguages,
 }: LanguageSelectorProps) {
-  const [loading, setLoading] = useState(false);
+  const [pendingCode, setPendingCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const activeLanguageRef = useRef(currentLanguage);
 
@@ -46,51 +50,77 @@ export default function LanguageSelector({
     activeLanguageRef.current = currentLanguage;
   }, [currentLanguage]);
 
-  // Unsubscribe on unmount (attendee disconnects)
-  useEffect(() => {
-    return () => {
-      const lang = activeLanguageRef.current;
-      if (lang && lang !== "original") {
-        const payload = JSON.stringify({ sessionId, targetLanguage: lang });
-        const blob = new Blob([payload], { type: "application/json" });
-        // sendBeacon is reliable during page unload
-        const sent = navigator.sendBeacon?.("/api/translate/unsubscribe", blob);
-        if (!sent) {
-          fetch("/api/translate/unsubscribe", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: payload,
-            keepalive: true,
-          }).catch(() => { });
-        }
-      }
-    };
-  }, [sessionId]);
+  /**
+   * Tell the server we no longer need `lang`.
+   *
+   * This component is the SINGLE owner of unsubscribe calls. Every decrement
+   * of the server-side subscriberCount originates here, because the count is
+   * what decides when a bridge is torn down — and a bridge torn down early
+   * cuts off other attendees still listening to that language.
+   *
+   * `releasedRef` makes release idempotent per language. Unmount and
+   * `beforeunload` can both fire for a single departure (navigation runs
+   * cleanup, closing the tab runs the listener), and without the guard that
+   * would decrement twice.
+   */
+  const releasedRef = useRef<Set<string>>(new Set());
 
-  const handleChange = useCallback(
-    async (e: React.ChangeEvent<HTMLSelectElement>) => {
-      const langCode = e.target.value;
+  const release = useCallback(
+    (lang: string | null | undefined, viaBeacon: boolean) => {
+      if (!lang || lang === "original") return;
+      if (releasedRef.current.has(lang)) return;
+      releasedRef.current.add(lang);
+
+      const payload = JSON.stringify({ sessionId, targetLanguage: lang });
+
+      if (viaBeacon) {
+        const blob = new Blob([payload], { type: "application/json" });
+        const sent = navigator.sendBeacon?.(
+          "/api/translate/unsubscribe",
+          blob
+        );
+        if (sent) return;
+      }
+
+      fetch("/api/translate/unsubscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    },
+    [sessionId]
+  );
+
+  // Release on departure, whether that is a React unmount (navigation) or the
+  // tab being closed. `release` is idempotent, so both firing is harmless.
+  useEffect(() => {
+    const onUnload = () => release(activeLanguageRef.current, true);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      release(activeLanguageRef.current, true);
+    };
+  }, [release]);
+
+  const selectLanguage = useCallback(
+    async (langCode: string) => {
       const previousLanguage = activeLanguageRef.current;
+      if (langCode === previousLanguage) return;
       setError(null);
 
       if (langCode === "original") {
-        // Unsubscribe from the current translation
-        if (previousLanguage && previousLanguage !== "original") {
-          fetch("/api/translate", {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sessionId,
-              targetLanguage: previousLanguage,
-            }),
-          }).catch(() => { });
-        }
+        // Hand the previous language back; no bridge is needed for original.
+        release(previousLanguage, false);
+        activeLanguageRef.current = "original";
         onLanguageChange("original", null);
         return;
       }
 
-      setLoading(true);
+      setPendingCode(langCode);
       try {
+        // The server unsubscribes `previousLanguage` as part of this call, so
+        // we must not also release it here — that is the double-decrement.
         const res = await fetch("/api/translate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -103,81 +133,139 @@ export default function LanguageSelector({
         });
 
         const data = await res.json();
-
         if (!res.ok) {
           throw new Error(data.error || "Translation request failed");
         }
 
+        // The language we just moved to is live again, so a later departure
+        // must be able to release it.
+        releasedRef.current.delete(langCode);
+        activeLanguageRef.current = langCode;
         onLanguageChange(langCode, data.translatorIdentity);
       } catch (err) {
         setError((err as Error).message);
         console.error("Translation request error:", err);
       } finally {
-        setLoading(false);
+        setPendingCode(null);
       }
     },
-    [sessionId, onLanguageChange]
+    [sessionId, onLanguageChange, release]
   );
 
   const currentLang = getLanguageByCode(currentLanguage);
+  const busy = pendingCode !== null;
 
-  const visibleLanguages = allowedLanguages
-    ? SUPPORTED_LANGUAGES.filter((lang) => allowedLanguages.includes(lang.code))
-    : SUPPORTED_LANGUAGES;
+  const isAllowed = (code: string) =>
+    !allowedLanguages || allowedLanguages.includes(code);
+
+  const shortlist = SHORTLIST_LANGUAGES.filter((l) => isAllowed(l.code));
+  const shortlistCodes = new Set(shortlist.map((l) => l.code));
+  const moreLanguages = SUPPORTED_LANGUAGES.filter(
+    (l) => isAllowed(l.code) && !shortlistCodes.has(l.code)
+  );
 
   return (
     <div style={{ width: "100%" }}>
-      <label htmlFor="language-select" className="label" style={{ display: "block", marginBottom: 10 }}>
-        Language
-      </label>
+      <h2 className="label" id="lang-heading" style={{ marginBottom: 12 }}>
+        Choose your language
+      </h2>
 
-      <div style={{ position: "relative" }}>
-        <select
-          id="language-select"
-          className="select-field"
-          value={currentLanguage}
-          onChange={handleChange}
-          disabled={loading || disabled}
-          style={{
-            opacity: (loading || disabled) ? 0.5 : 1,
-            cursor: (loading || disabled) ? "not-allowed" : "pointer",
-          }}
-        >
-          <option value="original">Original audio</option>
-          <optgroup label="Translations">
-            {visibleLanguages.map((lang) => (
-              <option key={lang.code} value={lang.code}>
-                {lang.name} {lang.flag}
-              </option>
-            ))}
-          </optgroup>
-        </select>
-
-        {loading && (
-          <div style={{ position: "absolute", right: 40, top: "50%", transform: "translateY(-50%)" }}>
-            <span className="spinner" />
-          </div>
-        )}
+      <div
+        className="lang-grid"
+        role="group"
+        aria-labelledby="lang-heading"
+      >
+        {shortlist.map((lang) => {
+          const selected = currentLanguage === lang.code;
+          return (
+            <button
+              key={lang.code}
+              type="button"
+              className="lang-card"
+              aria-pressed={selected}
+              disabled={disabled || busy}
+              onClick={() => selectLanguage(lang.code)}
+            >
+              <span className="lang-card-flag" aria-hidden="true">
+                {lang.flag}
+              </span>
+              <span className="lang-card-name">{lang.name}</span>
+              {pendingCode === lang.code && (
+                <span className="spinner" style={{ marginLeft: "auto" }} />
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* State feedback */}
-      <div style={{ marginTop: 10, minHeight: 20 }}>
-        {currentLanguage !== "original" && currentLang && !loading && (
-          <span className="status status--active">
-            <span className="status-dot pulse" />
-            Translating to {currentLang.name}
-          </span>
-        )}
+      {moreLanguages.length > 0 && (
+        <details className="lang-more">
+          <summary>More languages ({moreLanguages.length})</summary>
+          <label
+            htmlFor="language-select"
+            className="label"
+            style={{ display: "block", margin: "8px 0 8px" }}
+          >
+            All languages
+          </label>
+          <select
+            id="language-select"
+            className="select-field"
+            value={shortlistCodes.has(currentLanguage) ? "" : currentLanguage}
+            disabled={disabled || busy}
+            onChange={(e) => {
+              if (e.target.value) selectLanguage(e.target.value);
+            }}
+          >
+            <option value="">Select a language…</option>
+            {moreLanguages.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.name}
+              </option>
+            ))}
+          </select>
+        </details>
+      )}
 
-        {loading && (
+      <div style={{ marginTop: 14 }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          aria-pressed={currentLanguage === "original"}
+          disabled={disabled || busy}
+          onClick={() => selectLanguage("original")}
+        >
+          Listen to the original instead
+        </button>
+      </div>
+
+      {/* Status feedback. aria-live so changes are announced rather than
+          only shown. */}
+      <div
+        style={{ marginTop: 12, minHeight: 24 }}
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {busy && (
           <span className="status status--waiting">
             <span className="status-dot pulse" />
             Starting translation…
           </span>
         )}
 
+        {!busy && currentLanguage !== "original" && currentLang && (
+          <span className="status status--active">
+            <span className="status-dot pulse" />
+            Translating to {currentLang.name}
+          </span>
+        )}
+
+        {!busy && currentLanguage === "original" && (
+          <span className="status status--waiting">Original audio</span>
+        )}
+
         {error && (
-          <span className="status status--error">
+          <span className="status status--error" role="alert">
             {error}
           </span>
         )}

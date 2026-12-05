@@ -101,6 +101,24 @@ export const SUPPORTED_LANGUAGES: Language[] = [
   { code: "zu", name: "Zulu", flag: "🇿🇦" },
 ];
 
+/**
+ * Languages offered up-front on the watch page. Everything else in
+ * SUPPORTED_LANGUAGES stays available behind "More languages".
+ *
+ * Order matters: these render in this order, so the most likely choices for
+ * a Translingo audience come first.
+ */
+export const SHORTLIST_CODES = ["ro", "en", "fr", "ha"] as const;
+
+/** Shortlisted languages, in shortlist order. */
+export const SHORTLIST_LANGUAGES: Language[] = SHORTLIST_CODES.map((code) => {
+  const lang = SUPPORTED_LANGUAGES.find((l) => l.code === code);
+  if (!lang) {
+    throw new Error(`SHORTLIST_CODES contains unsupported code "${code}"`);
+  }
+  return lang;
+});
+
 export function getLanguageByCode(code: string): Language | undefined {
   const normalized =
     code === "nb" ? "no" :

@@ -222,9 +222,14 @@ function AttendeeView({ sessionId }: { sessionId: string }) {
     };
   }, [room]);
 
-  // Auto-scroll transcript
+  // Auto-scroll subtitles. block:"nearest" keeps the scroll inside the
+  // subtitle box — the default would also scroll the whole page on a phone,
+  // yanking the controls out of view on every new line.
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    transcriptEndRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
   }, [transcripts]);
 
   // Manage which audio tracks are subscribed based on selected language
@@ -314,48 +319,18 @@ function AttendeeView({ sessionId }: { sessionId: string }) {
     setIsReceivingAudio(hasAudio);
   }, [audioTracks, currentLanguage, translatorIdentity]);
 
-  // Unsubscribe from translation when tab closes
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      // Use sendBeacon for reliable fire-and-forget during page unload
-      if (currentLanguageRef.current && currentLanguageRef.current !== "original") {
-        const body = JSON.stringify({
-          sessionId,
-          targetLanguage: currentLanguageRef.current,
-        });
-        navigator.sendBeacon(
-          "/api/translate/unsubscribe",
-          new Blob([body], { type: "application/json" })
-        );
-      }
-    };
-
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => {
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-      handleBeforeUnload();
-    };
-  }, [sessionId]);
-
   const handleLanguageChange = useCallback(
     (langCode: string, newTranslatorIdentity: string | null) => {
-      // Unsubscribe from the previous language
-      const prev = currentLanguageRef.current;
-      if (prev && prev !== "original" && prev !== langCode) {
-        fetch("/api/translate/unsubscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionId, targetLanguage: prev }),
-        }).catch(() => {});
-      }
-
+      // No unsubscribe here. LanguageSelector is the single owner of
+      // subscriber-count changes; doing it in both places decremented twice
+      // and could tear down a bridge other attendees were still using.
       setCurrentLanguage(langCode);
       currentLanguageRef.current = langCode;
       setTranslatorIdentity(newTranslatorIdentity);
-      // Clear transcripts when switching languages
+      // Clear subtitles when switching languages
       setTranscripts([]);
     },
-    [sessionId]
+    []
   );
 
   const [isConnected, setIsConnected] = useState(false);
@@ -406,7 +381,10 @@ function AttendeeView({ sessionId }: { sessionId: string }) {
   return (
     <div className="container enter">
       {/* Header */}
-      <div style={{ marginBottom: 40 }}>
+      <div style={{ marginBottom: 28 }}>
+        <p className="wordmark" style={{ marginBottom: 10 }}>
+          Trans<em>lingo</em>
+        </p>
         <h1 className="display display-lg" style={{ marginBottom: 8 }}>
           <em>Listening</em>
         </h1>
@@ -492,86 +470,115 @@ function AttendeeView({ sessionId }: { sessionId: string }) {
 
       <hr className="rule" />
 
-      {/* Transcription output */}
+      {/* Headphones hint — unmissable, because without them the phone
+          speaker feeds straight back into the organizer's microphone. */}
+      <div style={{ padding: "24px 0" }}>
+        <p className="hint">
+          <svg
+            className="hint-icon"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+            <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+          </svg>
+          <span>
+            <strong>Use headphones.</strong> Without them your speaker feeds
+            back into the room and the translation picks itself up.
+          </span>
+        </p>
+      </div>
+
+      <hr className="rule" />
+
+      {/* Live subtitles */}
       <div style={{ padding: "28px 0" }}>
         <div
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            marginBottom: 16,
+            marginBottom: 12,
           }}
         >
-          <span className="label">Transcription</span>
+          <h2 className="label" id="subtitles-heading">
+            Live subtitles
+          </h2>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <button
+              type="button"
               onClick={decreaseFontSize}
               disabled={fontSize <= 12}
+              aria-label="Decrease subtitle text size"
               style={{
                 background: "transparent",
                 border: "1px solid var(--border)",
                 color: "var(--fg-secondary)",
-                padding: "4px 10px",
-                fontSize: "12px",
+                padding: "6px 12px",
+                fontSize: "13px",
                 fontFamily: "var(--font-mono)",
                 cursor: fontSize <= 12 ? "not-allowed" : "pointer",
                 opacity: fontSize <= 12 ? 0.4 : 1,
-                transition: "all 0.2s ease",
               }}
-              title="Decrease font size"
             >
-              A-
+              A−
             </button>
             <button
+              type="button"
               onClick={increaseFontSize}
               disabled={fontSize >= 28}
+              aria-label="Increase subtitle text size"
               style={{
                 background: "transparent",
                 border: "1px solid var(--border)",
                 color: "var(--fg-secondary)",
-                padding: "4px 10px",
-                fontSize: "12px",
+                padding: "6px 12px",
+                fontSize: "13px",
                 fontFamily: "var(--font-mono)",
                 cursor: fontSize >= 28 ? "not-allowed" : "pointer",
                 opacity: fontSize >= 28 ? 0.4 : 1,
-                transition: "all 0.2s ease",
               }}
-              title="Increase font size"
             >
               A+
             </button>
           </div>
         </div>
 
+        {/* aria-live="polite" so a screen reader speaks new lines as they
+            arrive without interrupting; the region is also a focusable
+            scroll container for keyboard users. */}
         <div
-          style={{
-            maxHeight: 320,
-            overflowY: "auto",
-            paddingRight: 8,
-          }}
+          className="subtitles"
+          role="log"
+          aria-live="polite"
+          aria-atomic="false"
+          aria-labelledby="subtitles-heading"
+          tabIndex={0}
         >
           {transcripts.length === 0 ? (
             <p className="body-sm italic">
               {currentLanguage === "original"
-                ? "Select a language to see transcription"
-                : "Waiting for translated speech…"}
+                ? "Pick a language above to see subtitles."
+                : "Waiting for the speaker…"}
             </p>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <>
               {transcripts.map((t, i) => {
                 const paragraphs = splitIntoParagraphs(t.text, 2);
                 return (
-                  <div key={`${t.id}-${i}`} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div key={`${t.id}-${i}`}>
                     {paragraphs.map((para, paraIdx) => (
                       <p
                         key={paraIdx}
-                        style={{
-                          fontFamily: "var(--font-body)",
-                          fontSize: `${fontSize}px`,
-                          lineHeight: 1.6,
-                          color: t.final ? "var(--fg)" : "var(--fg-secondary)",
-                          transition: "color 0.3s ease, font-size 0.2s ease",
-                        }}
+                        className={`subtitle-line${t.final ? "" : " interim"}`}
+                        style={{ fontSize: `${fontSize}px` }}
                       >
                         {para}
                       </p>
@@ -580,16 +587,24 @@ function AttendeeView({ sessionId }: { sessionId: string }) {
                 );
               })}
               <div ref={transcriptEndRef} />
-            </div>
+            </>
           )}
         </div>
       </div>
 
-      <hr className="rule" />
-
-      <p className="body-sm" style={{ paddingTop: 28 }}>
-        Translation generated by <a href="https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-live-3-5-translate/" target="_blank" rel="noopener noreferrer" style={{ textDecoration: "underline", color: "inherit" }}>Gemini 3.5 Live Translate</a> in real-time.
-      </p>
+      <footer className="site-footer">
+        <span>Translingo</span>
+        <span>
+          Translated live by{" "}
+          <a
+            href="https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-live-3-5-translate/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Gemini Live Translate
+          </a>
+        </span>
+      </footer>
     </div>
   );
 }
@@ -659,19 +674,50 @@ export default function WatchPage({
     return (
       <div className="page">
         <div className="container enter" style={{ textAlign: "center" }}>
+          <p className="wordmark" style={{ marginBottom: 20 }}>
+            Trans<em>lingo</em>
+          </p>
           <h1 className="display display-lg" style={{ marginBottom: 12 }}>
             <em>Ready</em>
           </h1>
-          <p className="body-sm" style={{ marginBottom: 40 }}>
-            Tap below to join the broadcast and enable audio.
+          <p className="body-sm" style={{ marginBottom: 28 }}>
+            You will pick your language on the next screen.
           </p>
+
+          {/* The tap is required, not decorative: browsers refuse to play
+              audio until the user has interacted with the page. */}
           <button
-            className="btn"
+            className="btn btn-listen"
             onClick={() => setStarted(true)}
           >
-            Start listening
+            Tap to start listening
           </button>
-          <p className="mono" style={{ marginTop: 32, fontSize: 12 }}>
+
+          <div style={{ marginTop: 24, textAlign: "left" }}>
+            <p className="hint">
+              <svg
+                className="hint-icon"
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+              </svg>
+              <span>
+                <strong>Put headphones on first.</strong> They keep the
+                translation out of the room.
+              </span>
+            </p>
+          </div>
+
+          <p className="mono" style={{ marginTop: 28, fontSize: 12 }}>
             Session {sessionId}
           </p>
         </div>

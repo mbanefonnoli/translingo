@@ -126,6 +126,13 @@ function BroadcastControls({
   const tabGainNodeRef = useRef<GainNode | null>(null);
   const publishedTrackPubRef = useRef<any>(null);
 
+  // Mic level meter. The analyser taps the mic gain node, so the meter shows
+  // what is actually being broadcast rather than the raw input.
+  const micAnalyserRef = useRef<AnalyserNode | null>(null);
+  const meterRafRef = useRef<number | null>(null);
+  const MIC_METER_SEGMENTS = 14;
+  const [micLevel, setMicLevel] = useState(0);
+
 
 
   const joinUrl =
@@ -276,10 +283,15 @@ function BroadcastControls({
         micGainNodeRef.current.disconnect();
         micGainNodeRef.current = null;
       }
+      if (micAnalyserRef.current) {
+        micAnalyserRef.current.disconnect();
+        micAnalyserRef.current = null;
+      }
       if (micStreamRef.current) {
         micStreamRef.current.getTracks().forEach((track) => track.stop());
         micStreamRef.current = null;
       }
+      setMicLevel(0);
       setIsMicEnabled(false);
     } else {
       try {
@@ -296,6 +308,14 @@ function BroadcastControls({
 
         source.connect(gainNode);
         gainNode.connect(dest);
+
+        // Analyser is a passive tap: connecting it does not alter the signal
+        // reaching `dest`, and it has no output of its own.
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.6;
+        gainNode.connect(analyser);
+        micAnalyserRef.current = analyser;
 
         setIsMicEnabled(true);
       } catch (err) {
@@ -381,6 +401,43 @@ function BroadcastControls({
     }
   };
 
+  // Drive the meter from an animation frame loop. setMicLevel is only called
+  // when the quantised segment count changes, so a steady voice does not
+  // re-render the page 60 times a second.
+  useEffect(() => {
+    if (!isMicEnabled) return;
+
+    const buf = new Float32Array(2048);
+    let lastSegments = -1;
+
+    const tick = () => {
+      const analyser = micAnalyserRef.current;
+      if (analyser) {
+        analyser.getFloatTimeDomainData(buf);
+        let sumSquares = 0;
+        for (let i = 0; i < buf.length; i++) sumSquares += buf[i] * buf[i];
+        const rms = Math.sqrt(sumSquares / buf.length);
+        // Speech RMS is small; scale so normal talking lands mid-meter.
+        const level = Math.min(1, rms * 6);
+        const segments = Math.round(level * MIC_METER_SEGMENTS);
+        if (segments !== lastSegments) {
+          lastSegments = segments;
+          setMicLevel(level);
+        }
+      }
+      meterRafRef.current = requestAnimationFrame(tick);
+    };
+
+    meterRafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (meterRafRef.current !== null) {
+        cancelAnimationFrame(meterRafRef.current);
+        meterRafRef.current = null;
+      }
+    };
+  }, [isMicEnabled]);
+
   const handleMicVolumeChange = (vol: number) => {
     setMicVolume(vol);
     if (micGainNodeRef.current && audioContextRef.current) {
@@ -408,7 +465,10 @@ function BroadcastControls({
   return (
     <div className="container enter">
       {/* Header */}
-      <div style={{ marginBottom: 48 }}>
+      <div style={{ marginBottom: 40 }}>
+        <p className="wordmark" style={{ marginBottom: 10 }}>
+          Trans<em>lingo</em>
+        </p>
         <h1 className="display display-lg" style={{ marginBottom: 8 }}>
           Broadcasting
         </h1>
@@ -506,20 +566,64 @@ function BroadcastControls({
               </button>
             </div>
             {isMicEnabled && (
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <span className="mono" style={{ width: "32px", fontSize: "11px" }}>Vol</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={micVolume}
-                  onChange={(e) => handleMicVolumeChange(Number(e.target.value))}
-                  style={{ flexGrow: 1, accentColor: "var(--fg)", cursor: "pointer" }}
-                />
-                <span className="mono" style={{ width: "40px", textAlign: "right", fontSize: "11px" }}>
-                  {micVolume}%
-                </span>
-              </div>
+              <>
+                {/* Level meter: proof the mic is actually picking you up. */}
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <span className="mono" style={{ width: "32px", fontSize: "11px" }}>
+                    Level
+                  </span>
+                  <div
+                    className="meter"
+                    role="meter"
+                    aria-label="Microphone input level"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(micLevel * 100)}
+                    style={{ flexGrow: 1 }}
+                  >
+                    {Array.from({ length: MIC_METER_SEGMENTS }).map((_, i) => {
+                      const lit = micLevel * MIC_METER_SEGMENTS > i;
+                      // Top two segments warn that the input is clipping.
+                      const hot = i >= MIC_METER_SEGMENTS - 2;
+                      return (
+                        <span
+                          key={i}
+                          className={`meter-seg${lit ? (hot ? " hot" : " lit") : ""}`}
+                          style={{ height: `${40 + (i / MIC_METER_SEGMENTS) * 60}%` }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span
+                    className="mono"
+                    style={{ width: "40px", textAlign: "right", fontSize: "11px" }}
+                  >
+                    {micLevel > 0.01 ? "live" : "quiet"}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <label
+                    className="mono"
+                    htmlFor="mic-volume"
+                    style={{ width: "32px", fontSize: "11px" }}
+                  >
+                    Vol
+                  </label>
+                  <input
+                    id="mic-volume"
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={micVolume}
+                    onChange={(e) => handleMicVolumeChange(Number(e.target.value))}
+                    style={{ flexGrow: 1, accentColor: "var(--accent)", cursor: "pointer" }}
+                  />
+                  <span className="mono" style={{ width: "40px", textAlign: "right", fontSize: "11px" }}>
+                    {micVolume}%
+                  </span>
+                </div>
+              </>
             )}
           </div>
 
@@ -598,6 +702,9 @@ function BroadcastControls({
           Translations · {translations.length}
         </span>
 
+        {/* aria-live so an organizer using a screen reader hears languages
+            and listener counts change without re-reading the page. */}
+        <div aria-live="polite" aria-atomic="false">
         {translations.length === 0 ? (
           <p className="body-sm italic">
             None yet — attendees can request them
@@ -626,6 +733,7 @@ function BroadcastControls({
             );
           })
         )}
+        </div>
 
         {systemInstruction && (
           <div
@@ -677,6 +785,11 @@ function BroadcastControls({
           End broadcast
         </button>
       </div>
+
+      <footer className="site-footer">
+        <span>Translingo</span>
+        <span>Organizer console</span>
+      </footer>
     </div>
   );
 }

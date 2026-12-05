@@ -88,7 +88,7 @@ export default function Home() {
       <div className="container" style={{ textAlign: "center" }}>
         {/* Title */}
         <h1 className="display display-xl enter" style={{ marginBottom: 24 }}>
-          <em>Live</em> Translate
+          Trans<em>lingo</em>
         </h1>
 
         {/* Subtitle */}
@@ -96,8 +96,8 @@ export default function Home() {
           className="body enter-d1"
           style={{ maxWidth: 340, margin: "0 auto 48px" }}
         >
-          Broadcast your voice. Attendees choose their language.
-          Translation spins up on demand.
+          You speak. Everyone listens in their own language, on their own
+          phone.
         </p>
 
         {/* Inputs */}
@@ -329,7 +329,7 @@ export default function Home() {
 
         {/* Footer */}
         <p className="mono enter-d4" style={{ marginTop: 48 }}>
-          Powered by Gemini Live API + LiveKit
+          Translingo · Gemini Live API + LiveKit
         </p>
       </div>
     </div>

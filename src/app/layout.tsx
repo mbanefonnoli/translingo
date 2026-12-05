@@ -14,13 +14,24 @@
  * limitations under the License.
  */
 
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Live Translate",
+  title: {
+    default: "Translingo",
+    template: "%s · Translingo",
+  },
   description:
-    "Real-time broadcast translation powered by the Gemini Live API.",
+    "Live interpretation for in-person events. The speaker talks; everyone "
+    + "listens in their own language on their own phone.",
+  applicationName: "Translingo",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#156661",
+  // Deliberately no maximum-scale / user-scalable: attendees must be able to
+  // zoom. Width and initial-scale already default to device-width / 1.
 };
 
 export default function RootLayout({

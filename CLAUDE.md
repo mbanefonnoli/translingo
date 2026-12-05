@@ -64,7 +64,7 @@ server is the control plane and also hosts the translator bots in-process.
 | :--- | :--- |
 | `/` | Create a session (organizer name, optional event id, password, allowed languages) |
 | `/session/[id]/broadcast` | Organizer console: mic/tab toggles, QR code, per-language listener counts |
-| `/session/[id]/watch` | Attendee: tap-to-start, language picker, subtitles, font size, wake lock |
+| `/session/[id]/watch` | Attendee: tap-to-start, shortlist language picker (+ full list), live subtitles, font size, wake lock, headphones hint |
 | `POST /api/sessions` | Password-checked. Creates `SessionInfo`, returns join + broadcast URLs |
 | `GET /api/sessions` | List all in-memory sessions |
 | `GET/DELETE /api/sessions/[sessionId]` | Session info + active translations / tear everything down |
@@ -121,9 +121,9 @@ server is the control plane and also hosts the translator bots in-process.
    decrements `subscriberCount`. At zero the bridge is removed from the map,
    `onStop` is cleared (so the callback cannot re-enter), and `stop()` closes
    the Gemini socket and disconnects from LiveKit. The next listener for that
-   language pays full cold-start cost again.
-   **See "Subscriber counting is unreliable" under Known limits — several paths
-   decrement twice.**
+   language pays full cold-start cost again. All decrements originate in
+   `LanguageSelector` — see the subscriber-counting invariant under Known
+   limits.
 5. **Gemini session drops.** Two triggers converge on `reconnectGemini()`:
    a `goAway` message (Gemini warning of planned termination) and the socket's
    `close` event while `status === "active"`. Reconnection is guarded by
@@ -186,15 +186,16 @@ networks if Windows Firewall prompts. Attendees must open the `/watch` link
 
 **Correctness**
 
-- *Subscriber counting is unreliable.* `LanguageSelector.handleChange` already
-  unsubscribes the previous language (via `previousLanguage` on
-  `POST /api/translate`, or an explicit `DELETE` when switching to "original"),
-  and then `watch/page.tsx`'s `handleLanguageChange` unsubscribes it **again**.
-  Unmount double-fires too: both `LanguageSelector`'s cleanup and the watch
-  page's `beforeunload` cleanup send a beacon. The count therefore drops faster
-  than listeners actually leave, and **one attendee switching languages can tear
-  down a bridge other attendees are still listening to.** Fix before adding
-  features that depend on these counts.
+- *Subscriber counting — invariant to preserve.* `LanguageSelector` is the
+  **single owner** of every server-side `subscriberCount` change. Fixed in
+  Phase 2: previously `watch/page.tsx` also unsubscribed, so switching language
+  decremented twice and could tear down a bridge other attendees were still
+  listening to. Two rules keep it correct:
+  (a) `POST /api/translate` with `previousLanguage` already releases the old
+  language server-side, so the client must **not** release it as well;
+  (b) departure is released through the idempotent `release()` helper, guarded
+  by `releasedRef`, because unmount and `beforeunload` can both fire for one
+  departure. Do not add unsubscribe calls outside `LanguageSelector`.
 - Input audio is sent at **48kHz**, but the Live Translate docs specify
   **16kHz** mono PCM input. It currently works because the rate is declared in
   the `mimeType`, but this is undocumented territory and a plausible cause of
@@ -224,6 +225,32 @@ networks if Windows Firewall prompts. Attendees must open the `/watch` link
 - Known model limits: voice identity can drift after long pauses or across rapid
   speaker changes; language detection struggles with heavy accents and with
   similar language pairs (e.g. Spanish vs. Portuguese).
+
+## Design system
+
+Set in `src/app/globals.css`. Fonts: Instrument Serif (display), DM Sans
+(body), DM Mono (meta). The palette is a warm paper ground with a teal accent.
+
+| Token | Value | Notes |
+| :--- | :--- | :--- |
+| `--bg` / `--bg-elevated` / `--bg-inset` | `#F6F4F0` / `#EDEAE4` / `#E5E2DB` | Warm paper |
+| `--fg` / `--fg-secondary` / `--fg-tertiary` | `#1A1917` / `#63605A` / `#8A867E` | |
+| `--accent` / `--accent-hover` | `#156661` / `#0F5049` | Translingo teal |
+| `--success` / `--warning` / `--error` | `#22663A` / `#7A5A10` / `#A8352A` | |
+| `--focus-ring` | `#156661` | Used by the global `:focus-visible` rule |
+
+**Every semantic colour is verified at WCAG AA (>= 4.5:1) against all three
+background tones.** The upstream example's `success`, `warning` and accent all
+failed AA; they were corrected in Phase 2. If you change a colour, re-check the
+ratio against `--bg`, `--bg-elevated` *and* `--bg-inset` before committing.
+
+Tap targets on the attendee path are >= 44px (`.lang-card` is 64px tall).
+`viewport` in `layout.tsx` deliberately omits `maximum-scale`/`user-scalable`
+so attendees can still pinch-zoom.
+
+Branding: the wordmark renders as `Trans<em>lingo</em>` — the italic second
+half is the mark. `src/app/icon.svg` is a **placeholder**; replace it with the
+real logo when one exists.
 
 ## Project rules
 

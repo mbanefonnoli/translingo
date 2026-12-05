@@ -1,0 +1,241 @@
+@AGENTS.md
+
+# Translingo
+
+## Purpose
+
+Translingo is a live interpretation service built on Google's
+`gemini-live-translate-livekit` example. One **organizer** broadcasts speech from
+their microphone (and optionally tab audio) into a LiveKit room. Each
+**attendee** opens a link on their own phone, picks a language, and hears a
+real-time spoken translation plus live subtitles. Attendees are members of the
+public, so clarity, consent, and accessibility matter as much as latency.
+
+Upstream origin: https://github.com/google-gemini/gemini-live-translate-livekit
+(Apache 2.0 — the LICENSE file and Google copyright headers must be retained.)
+
+## Architecture
+
+Three parties meet in a LiveKit room named after the session id. The Next.js
+server is the control plane and also hosts the translator bots in-process.
+
+```
+  ORGANIZER (browser)                                ATTENDEE (phone browser)
+  src/app/session/[id]/broadcast                     src/app/session/[id]/watch
+         |                                                      |
+         | WebAudio: mic + tab audio -> GainNodes               | picks language
+         |        -> MediaStreamDestination                     |
+         | publishes ONE mixed track "broadcast-audio"          | POST /api/translate
+         |                                                      |
+         v                                                      v
+  +---------------------------- LiveKit Cloud room ----------------------------+
+  |  organizer-<name>        publishes mixed audio                            |
+  |  translator-<lang>       publishes translated audio + data msgs           |
+  |  attendee-<rand>         subscribes to exactly one audio track            |
+  +---------------------------------------------------------------------------+
+         ^                                                      ^
+         | joins as bot, autoSubscribe:false                    | subtitles via
+         |                                                      | publishData
+  +------+---------------------------------------------------------------+
+  | TranslationBridge          src/lib/translation-bridge.ts             |
+  |  - one instance per (session, language)                              |
+  |  - subscribes to the organizer's audio only                          |
+  |  - AudioStream(48kHz, 100ms frames) -> base64 PCM -> Gemini WS       |
+  |  - Gemini returns 24kHz PCM -> AudioSource.captureFrame -> published |
+  |  - outputTranscription -> publishData(topic "transcription")         |
+  +------+---------------------------------------------------------------+
+         | WebSocket
+         v
+  Gemini Live API   models/gemini-3.5-live-translate-preview
+  wss://generativelanguage.googleapis.com/ws/...BidiGenerateContent
+
+  +----------------------------------------------------------------------+
+  | TranslationSessionManager   src/lib/translation-session-manager.ts   |
+  |  in-memory singleton on `global`                                     |
+  |  sessions:     Map<sessionId, SessionInfo>                           |
+  |  translations: Map<sessionId, Map<langCode, TranslationBridge>>      |
+  |  enforces: at most ONE Gemini session per language per room          |
+  +----------------------------------------------------------------------+
+```
+
+### Routes
+
+| Route | Purpose |
+| :--- | :--- |
+| `/` | Create a session (organizer name, optional event id, password, allowed languages) |
+| `/session/[id]/broadcast` | Organizer console: mic/tab toggles, QR code, per-language listener counts |
+| `/session/[id]/watch` | Attendee: tap-to-start, language picker, subtitles, font size, wake lock |
+| `POST /api/sessions` | Password-checked. Creates `SessionInfo`, returns join + broadcast URLs |
+| `GET /api/sessions` | List all in-memory sessions |
+| `GET/DELETE /api/sessions/[sessionId]` | Session info + active translations / tear everything down |
+| `GET /api/token` | Mints a LiveKit JWT. Attendees are rejected if the session is not in memory |
+| `POST/DELETE /api/translate` | Get-or-create a bridge for a language / unsubscribe |
+| `GET /api/translate/status` | Per-language status + `subscriberCount` (organizer polls every 3s) |
+| `POST /api/translate/unsubscribe` | POST-only so `navigator.sendBeacon` can call it on unload |
+| `GET /api/auth/status` | Whether `BROADCAST_PASSWORD` is set |
+
+## Session lifecycle
+
+1. Organizer submits the form on `/`. `POST /api/sessions` checks
+   `BROADCAST_PASSWORD`, derives a session id (sanitized event id, else an
+   8-char uuid slice), and calls `manager.createSession`. Re-using an existing
+   id tears down the previous session's bridges first.
+2. The broadcast page fetches an organizer token (`role=organizer`, 4h TTL,
+   `canPublish` + `canPublishData`) and joins the room.
+3. On mount it builds an `AudioContext`, publishes a **single** mixed track and
+   immediately mutes it. `getUserMedia` is only called when the organizer taps
+   the mic button; the track unmutes whenever mic or tab audio is on.
+4. Attendee opens `/session/[id]/watch`. A token is fetched immediately, but the
+   room is **not** joined until they tap "Start listening" — browsers block
+   autoplay before a gesture. `autoSubscribe: false`, so nothing plays yet.
+5. Attendee picks a language. `POST /api/translate` validates it against
+   `allowedLanguages`, then `manager.getOrCreate(sessionId, lang)`.
+6. The attendee sets a LiveKit participant attribute `language: <code>`, and the
+   client subscribes to only that translator's audio track.
+7. Ending: the organizer's "End broadcast" calls
+   `DELETE /api/sessions/[sessionId]` -> `removeAllTranslations` -> every bridge
+   stops and the `SessionInfo` is deleted. Attendee tokens still work but
+   `/api/token` will reject *new* attendees with 404.
+
+## Language bridge lifecycle
+
+1. **Create.** `getOrCreate` returns the existing bridge and increments
+   `subscriberCount` if one is already `active`. A bridge in `error`/`closed`
+   state is stopped and replaced. The bridge is stored in the map *before*
+   `start()` to close the race where two attendees pick the same language at
+   once.
+2. **Start.** `joinLiveKitRoom()` mints a bot token for identity
+   `translator-<lang>`, joins with `autoSubscribe: false`, then creates a 24kHz
+   mono `AudioSource` and publishes `translated-audio-<lang>`.
+   `connectGemini()` opens the WebSocket and sends `setup`; it resolves only
+   after `setupComplete` arrives (polled every 100ms, 15s timeout).
+   `subscribeToOrganizer()` subscribes to the organizer's audio and pipes it.
+3. **Steady state.** Organizer audio -> `AudioStream` (48kHz, 100ms frames) ->
+   base64 -> `realtimeInput.audio`. Gemini replies with 24kHz PCM in
+   `serverContent.modelTurn.parts[].inlineData`, queued through a single
+   `captureChain` promise so frames are captured strictly in order.
+   `outputTranscription` is buffered, interim text flushed on a 150ms throttle,
+   and published as data messages **only** to participants whose `language`
+   attribute matches — zero listeners means zero bandwidth.
+4. **Last listener leaves.** Every exit path calls `manager.unsubscribe`, which
+   decrements `subscriberCount`. At zero the bridge is removed from the map,
+   `onStop` is cleared (so the callback cannot re-enter), and `stop()` closes
+   the Gemini socket and disconnects from LiveKit. The next listener for that
+   language pays full cold-start cost again.
+   **See "Subscriber counting is unreliable" under Known limits — several paths
+   decrement twice.**
+5. **Gemini session drops.** Two triggers converge on `reconnectGemini()`:
+   a `goAway` message (Gemini warning of planned termination) and the socket's
+   `close` event while `status === "active"`. Reconnection is guarded by
+   `isReconnecting`, opens a *second* socket, and only swaps
+   `this.geminiWs` once the new one reports `setupComplete` — so audio keeps
+   flowing on the old socket until the new one is live. `sessionResumptionUpdate`
+   handles are stored and replayed in the next `setup` to preserve context.
+   Retry backoff is fixed: 1s / 2s / 5s depending on which path failed, with no
+   cap on attempts.
+6. **Organizer leaves.** `ParticipantDisconnected` for the organizer identity
+   stops the bridge immediately, regardless of listener count.
+
+## Environment variables
+
+All five live in `.env.local` at the repo root (git-ignored via `.env*`):
+
+| Variable | Notes |
+| :--- | :--- |
+| `LIVEKIT_URL` | `wss://<project>.livekit.cloud`. Falls back to `ws://localhost:7880` |
+| `LIVEKIT_API_KEY` | LiveKit Cloud -> Settings -> Keys |
+| `LIVEKIT_API_SECRET` | Shown once at key creation |
+| `GEMINI_API_KEY` | Google AI Studio. Sent as a `?key=` query param on the WS URL |
+| `BROADCAST_PASSWORD` | Gates session creation and organizer tokens. **If unset, both checks are skipped entirely and anyone can broadcast.** |
+
+## Running locally (Windows)
+
+```powershell
+npm install
+npm run dev          # http://localhost:3000
+npm run lint
+npm run build
+```
+
+To test from a phone on the same Wi-Fi, use the machine's LAN address
+(`ipconfig` -> IPv4) rather than `localhost`, and allow Node.js on **Private**
+networks if Windows Firewall prompts. Attendees must open the `/watch` link
+*after* the organizer has started the session, or `/api/token` returns 404.
+
+## Known limits
+
+**State and scale**
+
+- `TranslationSessionManager` is an in-memory singleton pinned to `global`.
+  **Single instance only** — no horizontal scaling, no serverless, no Vercel
+  multi-lambda. Every bridge holds a live WebSocket and a LiveKit connection in
+  the Next.js process.
+- **A server restart silently destroys every session.** Attendees keep valid
+  4h tokens and stay in the LiveKit room, but the translator bots are gone and
+  `/api/token` 404s new arrivals. `next dev` hot-reload can trigger this.
+- No database, so nothing survives a restart and nothing is auditable.
+- No user accounts. A single shared `BROADCAST_PASSWORD` is the only auth, and
+  it is passed as a **URL query parameter** to `/api/token` (so it can land in
+  server logs) and cached in `sessionStorage`.
+- Attendee identities are `attendee-` + 6 random base36 chars, generated
+  client-side with `Math.random()`. Collisions are possible and a collision
+  evicts the earlier participant from the LiveKit room.
+- Session ids derived from an event name are guessable, and any `/api/sessions`
+  caller can enumerate every active session — there is no authorization on that
+  route.
+
+**Correctness**
+
+- *Subscriber counting is unreliable.* `LanguageSelector.handleChange` already
+  unsubscribes the previous language (via `previousLanguage` on
+  `POST /api/translate`, or an explicit `DELETE` when switching to "original"),
+  and then `watch/page.tsx`'s `handleLanguageChange` unsubscribes it **again**.
+  Unmount double-fires too: both `LanguageSelector`'s cleanup and the watch
+  page's `beforeunload` cleanup send a beacon. The count therefore drops faster
+  than listeners actually leave, and **one attendee switching languages can tear
+  down a bridge other attendees are still listening to.** Fix before adding
+  features that depend on these counts.
+- Input audio is sent at **48kHz**, but the Live Translate docs specify
+  **16kHz** mono PCM input. It currently works because the rate is declared in
+  the `mimeType`, but this is undocumented territory and a plausible cause of
+  quality or latency regressions.
+- `reconnectGemini` retries forever with a fixed 1–5s delay and no attempt
+  cap, so a persistent Gemini outage becomes an unbounded reconnect loop.
+- `npm run lint` reports **20 pre-existing problems** (16 errors, 4 warnings)
+  inherited from the upstream example: 13 x `no-explicit-any`, 3 x
+  `next/no-location-assign-relative-destination`, 1 unused variable, and a
+  `react-hooks/set-state-in-effect` error in `watch/page.tsx:314`.
+  `npx tsc --noEmit` is clean. Treat 20 as the baseline; do not let it grow.
+- Bridges are only reaped when listeners leave or the organizer disconnects.
+  An abandoned session whose organizer's tab was force-killed can leak bridges
+  until the LiveKit participant timeout fires.
+
+**Product and compliance**
+
+- `inputAudioTranscription` is not enabled, so there are no original-language
+  subtitles — only translated ones.
+- `echoTargetLanguage` is hardcoded `true`, so a listener whose language matches
+  the speaker hears a parroted copy rather than silence. Docs warn this can
+  introduce artifacts from background noise.
+- Nothing is recorded or persisted by this app, but organizer audio **is** sent
+  to Google's Gemini API. Google's docs put the burden of obtaining consent from
+  all parties on the developer. There is currently no consent notice and no
+  privacy page.
+- Known model limits: voice identity can drift after long pauses or across rapid
+  speaker changes; language detection struggles with heavy accents and with
+  similar language pairs (e.g. Spanish vs. Portuguese).
+
+## Project rules
+
+- Model stays `gemini-3.5-live-translate-preview`. Do not switch to
+  `gemini-3.8-live` or any conversational model.
+- Stack stays Next.js + TypeScript + `@livekit/rtc-node`. No Python, no LiveKit
+  Agents framework, no additional backend service.
+- Live Translate takes **audio input only** and supports **no tools**. It is
+  configured through `translationConfig` (`targetLanguageCode`,
+  `echoTargetLanguage`) plus an optional `systemInstruction`, which may only be
+  set in the initial `setup` message and must only guide translation behaviour.
+- Use the `gemini-docs` and `livekit-docs` MCP servers and the
+  `gemini-live-api-dev` skill for API details. Do not guess API shapes.
+- This repo pins a Next.js version with breaking changes; read
+  `node_modules/next/dist/docs/` before writing Next.js code.

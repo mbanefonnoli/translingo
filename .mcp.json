@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "gemini-docs": {
+      "type": "http",
+      "url": "https://gemini-api-docs-mcp.dev"
+    },
+    "livekit-docs": {
+      "type": "http",
+      "url": "https://docs.livekit.io/mcp/"
+    }
+  }
+}

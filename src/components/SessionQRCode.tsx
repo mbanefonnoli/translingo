@@ -26,12 +26,16 @@ interface SessionQRCodeProps {
 export default function SessionQRCode({ url, size = 160 }: SessionQRCodeProps) {
   return (
     <div className="qr-wrap">
+      {/* The same URL is always rendered as selectable text beside this
+          code, which is the accessible route: a screen-reader user cannot
+          scan a QR code, and a blurry camera is not the only way in. */}
       <QRCodeSVG
         value={url}
         size={size}
         level="M"
         bgColor="#ffffff"
         fgColor="#1A1917"
+        title="QR code for the attendee listening page"
       />
     </div>
   );

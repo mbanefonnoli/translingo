@@ -19,6 +19,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { SUPPORTED_LANGUAGES } from "@/lib/languages";
+import SiteFooter from "@/components/SiteFooter";
 
 export default function Home() {
   const router = useRouter();
@@ -328,9 +329,9 @@ export default function Home() {
         </div>
 
         {/* Footer */}
-        <p className="mono enter-d4" style={{ marginTop: 48 }}>
-          Translingo · Gemini Live API + LiveKit
-        </p>
+        <div className="enter-d4" style={{ textAlign: "left" }}>
+          <SiteFooter />
+        </div>
       </div>
     </div>
   );

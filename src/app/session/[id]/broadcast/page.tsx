@@ -25,6 +25,8 @@ import {
 import "@livekit/components-styles";
 import { Track, RoomEvent } from "livekit-client";
 import SessionQRCode from "@/components/SessionQRCode";
+import SiteFooter from "@/components/SiteFooter";
+import Link from "next/link";
 import { getLanguageByCode } from "@/lib/languages";
 
 interface TranslationInfo {
@@ -611,6 +613,39 @@ function BroadcastControls({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* Consent notice. Shown before the microphone can be switched on,
+              because that is when the speaker still has a choice. The browser
+              permission prompt only appears after they press Enable. */}
+          <p className="hint" id="mic-consent">
+            <svg
+              className="hint-icon"
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 16v-4M12 8h.01" />
+            </svg>
+            <span>
+              When you enable the microphone, your speech is sent to
+              Google&rsquo;s Gemini API to be translated. Translingo does not
+              record or store it.{" "}
+              <Link
+                href="/privacy"
+                style={{ textDecoration: "underline", color: "inherit" }}
+              >
+                How this works
+              </Link>
+              .
+            </span>
+          </p>
+
           {/* Microphone Box */}
           <div
             style={{
@@ -626,6 +661,7 @@ function BroadcastControls({
               <span style={{ fontWeight: 500, fontSize: "14px" }}>Microphone</span>
               <button
                 onClick={toggleMicrophone}
+                aria-describedby="mic-consent"
                 className="btn"
                 style={{
                   padding: "8px 16px",
@@ -897,10 +933,7 @@ function BroadcastControls({
         </button>
       </div>
 
-      <footer className="site-footer">
-        <span>Translingo</span>
-        <span>Organizer console</span>
-      </footer>
+      <SiteFooter note="Organizer console" />
     </div>
   );
 }

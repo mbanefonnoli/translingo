@@ -74,6 +74,7 @@ server is the control plane and also hosts the translator bots in-process.
 | `POST /api/translate/unsubscribe` | POST-only so `navigator.sendBeacon` can call it on unload |
 | `GET /api/auth/status` | Whether `BROADCAST_PASSWORD` is set |
 | `GET /api/network` | Server's LAN IPv4, so the QR code can point somewhere a phone can reach |
+| `/privacy` | What is processed, by whom, and what is kept. Linked from every page |
 
 ## Session lifecycle
 
@@ -241,6 +242,14 @@ which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
   `inputAudioTranscription` is enabled and logged as `Heard (xx): ...` — if
   translations look wrong again, read that line first: garbled input means an
   audio problem, clean input means a translation problem.
+- *Playout latency — tuned, do not regress.* `AudioSource` defaults to a
+  **1000ms** playout queue and `captureFrame` only resolves once there is room
+  in it, so during continuous speech the queue sits near full and listeners
+  hear everything up to a second late on top of the model's own latency. The
+  bridge now passes `playoutQueueMs = 250`. Lower it for less lag at the risk
+  of audible gaps; raise it if listeners report choppy audio. A warning is
+  logged once when the queue exceeds 90% of its size, which means the bridge
+  is running behind real time.
 - `reconnectGemini` retries forever with a fixed 1–5s delay and no attempt
   cap, so a persistent Gemini outage becomes an unbounded reconnect loop.
 - `npm run lint` reports **20 pre-existing problems** (16 errors, 4 warnings)
@@ -261,9 +270,12 @@ which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
   the speaker hears a parroted copy rather than silence. Docs warn this can
   introduce artifacts from background noise.
 - Nothing is recorded or persisted by this app, but organizer audio **is** sent
-  to Google's Gemini API. Google's docs put the burden of obtaining consent from
-  all parties on the developer. There is currently no consent notice and no
-  privacy page.
+  to Google's Gemini API, and Google's docs put the burden of obtaining consent
+  from all parties on the developer. Phase 3 added a consent notice above the
+  microphone control (shown *before* it can be enabled, which is while the
+  speaker still has a choice) and a `/privacy` page linked from every footer.
+  **The contact address on `/privacy` is still `privacy@example.com`** —
+  replace it with a monitored inbox before any public event.
 - Known model limits: voice identity can drift after long pauses or across rapid
   speaker changes; language detection struggles with heavy accents and with
   similar language pairs (e.g. Spanish vs. Portuguese).
@@ -293,6 +305,25 @@ so attendees can still pinch-zoom.
 Branding: the wordmark renders as `Trans<em>lingo</em>` — the italic second
 half is the mark. `src/app/icon.svg` is a **placeholder**; replace it with the
 real logo when one exists.
+
+### Accessibility commitments
+
+These were established in Phase 3 and should not be quietly dropped:
+
+- A global `:focus-visible` outline using `--focus-ring`, so keyboard users
+  can always see where they are.
+- Every control is a real `<button>`, `<select>` or `<input>` with a label or
+  `aria-label`. There are no click handlers on `div`s.
+- Language choices are `aria-pressed` toggles in a labelled `role="group"`.
+- Subtitles live in a `role="log"` + `aria-live="polite"` region that is
+  focusable, so it can be scrolled from the keyboard.
+- The organizer's translations list and the language status line are
+  `aria-live`, so counts and state changes are announced.
+- The QR code carries a `title`, and the same URL is always rendered as
+  selectable text beside it — nobody has to scan an image to take part.
+- `prefers-reduced-motion` is honoured.
+- No tracking or advertising scripts, and no dark patterns. The only browser
+  storage is the chosen subtitle size and language, both local to the device.
 
 ## Project rules
 

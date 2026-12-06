@@ -77,6 +77,24 @@ export class TranslationBridge {
   private readonly inputSampleRate: number = 16000;
   private readonly channels: number = 1;
 
+  /**
+   * Playout buffer held by the LiveKit AudioSource, in milliseconds.
+   *
+   * The SDK default is 1000ms, and `captureFrame` only resolves once there is
+   * room in that queue — so during continuous speech the queue sits near full
+   * and every listener hears the translation up to a second later than
+   * necessary, on top of the model's own latency.
+   *
+   * 250ms still absorbs the burstiness of Gemini's output (it generates
+   * faster than real time within a turn) while cutting most of that delay.
+   * Lower it for less lag at the risk of audible gaps; raise it if listeners
+   * report choppy audio on a poor network.
+   */
+  private readonly playoutQueueMs: number = 250;
+
+  /** Logged-once guard so a drifting queue does not spam the console. */
+  private queueDriftWarned: boolean = false;
+
     // LiveKit config
   private readonly livekitUrl: string;
   private readonly livekitApiKey: string;
@@ -229,7 +247,11 @@ export class TranslationBridge {
 
     // Create an AudioSource to publish translated audio
     // Gemini outputs 24kHz mono PCM
-    this.audioSource = new AudioSource(this.sampleRate, this.channels);
+    this.audioSource = new AudioSource(
+      this.sampleRate,
+      this.channels,
+      this.playoutQueueMs
+    );
     this.localTrack = LocalAudioTrack.createAudioTrack(
       `translated-audio-${this.targetLanguage}`,
       this.audioSource
@@ -607,6 +629,19 @@ export class TranslationBridge {
 
       const frame = new AudioFrame(int16, this.sampleRate, this.channels, int16.length);
       await this.audioSource.captureFrame(frame);
+
+      // If the queue is persistently near full we are falling behind real
+      // time and listeners are hearing stale audio. Surface it once rather
+      // than letting the lag go unexplained.
+      const queued = this.audioSource.queuedDuration;
+      if (queued > this.playoutQueueMs * 0.9 && !this.queueDriftWarned) {
+        this.queueDriftWarned = true;
+        console.warn(
+          `[TranslationBridge:${this.targetLanguage}] Playout queue at ${Math.round(queued)}ms of ${this.playoutQueueMs}ms — translation is running behind real time.`
+        );
+      } else if (queued < this.playoutQueueMs * 0.3) {
+        this.queueDriftWarned = false;
+      }
 
       const now = Date.now();
       if (this.lastAudioFrameTime && now - this.lastAudioFrameTime > 2000) {

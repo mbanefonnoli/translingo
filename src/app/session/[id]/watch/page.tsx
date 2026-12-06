@@ -26,6 +26,7 @@ import {
 import "@livekit/components-styles";
 import { Track, RoomEvent } from "livekit-client";
 import LanguageSelector from "./components/LanguageSelector";
+import SiteFooter from "@/components/SiteFooter";
 
 interface TranscriptEntry {
   id: string;
@@ -592,19 +593,7 @@ function AttendeeView({ sessionId }: { sessionId: string }) {
         </div>
       </div>
 
-      <footer className="site-footer">
-        <span>Translingo</span>
-        <span>
-          Translated live by{" "}
-          <a
-            href="https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-live-3-5-translate/"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Gemini Live Translate
-          </a>
-        </span>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }

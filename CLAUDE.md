@@ -162,6 +162,17 @@ To test from a phone on the same Wi-Fi, use the machine's LAN address
 networks if Windows Firewall prompts. Attendees must open the `/watch` link
 *after* the organizer has started the session, or `/api/token` returns 404.
 
+**If a phone shows the page but it never progresses past the spinner**, the
+dev server is refusing `/_next/*` assets to that origin: the HTML is served
+but the JavaScript is not, so the page renders its server-side state and never
+hydrates. `allowedDevOrigins` in `next.config.ts` lists the private IPv4
+ranges and `*.trycloudflare.com` for this reason. Matching is on hostname
+alone, and `*` is exactly one label (one octet in an IP). Adding an origin
+requires a dev-server restart, which clears all in-memory sessions.
+`next build` / `next start` are unaffected by this setting -- and production
+bundles are far smaller, which matters over a phone hotspot (the dev
+react-dom chunk alone is ~1 MB).
+
 ## Known limits
 
 **State and scale**

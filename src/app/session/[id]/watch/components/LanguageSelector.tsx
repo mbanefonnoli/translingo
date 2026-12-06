@@ -199,7 +199,10 @@ export default function LanguageSelector({
       </div>
 
       {moreLanguages.length > 0 && (
-        <details className="lang-more">
+        // Open by default when the organizer's allowlist excludes every
+        // shortlisted language, so the attendee is not left staring at an
+        // empty grid with a collapsed list underneath.
+        <details className="lang-more" open={shortlist.length === 0}>
           <summary>More languages ({moreLanguages.length})</summary>
           <label
             htmlFor="language-select"

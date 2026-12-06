@@ -140,6 +140,16 @@ function BroadcastControls({
       ? `${window.location.origin}/session/${sessionId}/watch`
       : "";
 
+  // The join URL inherits whatever host the organizer used. If that is
+  // localhost, the QR code encodes a link that resolves to the *attendee's
+  // own device* and fails with ERR_CONNECTION_REFUSED. Catch it here rather
+  // than letting a room full of people scan a dead code.
+  const joinUrlIsLocalOnly =
+    typeof window !== "undefined" &&
+    ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
+      window.location.hostname
+    );
+
   const fetchTranslations = useCallback(async () => {
     try {
       const res = await fetch(`/api/translate/status?sessionId=${sessionId}`);
@@ -692,6 +702,35 @@ function BroadcastControls({
         <p className="mono" style={{ wordBreak: "break-all", textAlign: "center" }}>
           {joinUrl}
         </p>
+
+        {joinUrlIsLocalOnly && (
+          <p className="hint" role="alert" style={{ textAlign: "left" }}>
+            <svg
+              className="hint-icon"
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+              <path d="M12 9v4M12 17h.01" />
+            </svg>
+            <span>
+              <strong>This link only works on this computer.</strong> It points
+              at <code>localhost</code>, which on a phone means the phone
+              itself. Reopen this page using this machine&rsquo;s network
+              address instead &mdash; run <code>ipconfig</code> and use the
+              IPv4 address, e.g.{" "}
+              <code>http://192.168.x.x:3000</code> &mdash; then share the QR
+              code again.
+            </span>
+          </p>
+        )}
       </div>
 
       <hr className="rule" />

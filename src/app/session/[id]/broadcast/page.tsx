@@ -135,20 +135,49 @@ function BroadcastControls({
 
 
 
-  const joinUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/session/${sessionId}/watch`
-      : "";
-
-  // The join URL inherits whatever host the organizer used. If that is
-  // localhost, the QR code encodes a link that resolves to the *attendee's
-  // own device* and fails with ERR_CONNECTION_REFUSED. Catch it here rather
-  // than letting a room full of people scan a dead code.
-  const joinUrlIsLocalOnly =
+  // Running the console on localhost is correct, not a mistake: the
+  // microphone needs a secure context, and plain http://192.168.x.x is not
+  // one, so navigator.mediaDevices is undefined there. But a localhost link
+  // is useless on an attendee's phone, where it points at the phone itself.
+  //
+  // So: keep the console on localhost, and ask the server for its LAN address
+  // to put in the QR code. Attendees only listen — the watch page never calls
+  // getUserMedia — so plain HTTP is fine for them.
+  const isLoopbackHost =
     typeof window !== "undefined" &&
     ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
       window.location.hostname
     );
+
+  const [lanOrigin, setLanOrigin] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isLoopbackHost) return;
+    let cancelled = false;
+    fetch("/api/network")
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled) setLanOrigin(d.lanOrigin ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoopbackHost]);
+
+  const shareOrigin =
+    typeof window === "undefined"
+      ? ""
+      : isLoopbackHost && lanOrigin
+        ? lanOrigin
+        : window.location.origin;
+
+  const joinUrl = shareOrigin
+    ? `${shareOrigin}/session/${sessionId}/watch`
+    : "";
+
+  // Only a problem if we are on loopback AND could not find a LAN address.
+  const joinUrlIsLocalOnly = isLoopbackHost && !lanOrigin;
 
   const fetchTranslations = useCallback(async () => {
     try {
@@ -279,10 +308,39 @@ function BroadcastControls({
     }
   }, [isMicEnabled, isTabAudioEnabled]);
 
+  /**
+   * Browsers only expose navigator.mediaDevices in a secure context: HTTPS,
+   * or localhost. On plain http://192.168.x.x it is undefined, and reading
+   * .getUserMedia off it throws "Cannot read properties of undefined", which
+   * says nothing about the real cause. Check first and explain.
+   */
+  const mediaUnavailableReason = (): string | null => {
+    if (typeof navigator !== "undefined" && navigator.mediaDevices) {
+      return null;
+    }
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "this address";
+    return (
+      `Your browser will not give this page microphone access because ` +
+      `${origin} is not a secure context.
+
+` +
+      `Open the console at http://localhost:3000 instead — localhost counts ` +
+      `as secure, and the attendee link will still point at this machine's ` +
+      `network address. An HTTPS URL (such as a Cloudflare tunnel) also works.`
+    );
+  };
+
   const toggleMicrophone = async () => {
     const ctx = audioContextRef.current;
     const dest = destinationNodeRef.current;
     if (!ctx || !dest) return;
+
+    const blocked = mediaUnavailableReason();
+    if (blocked && !isMicEnabled) {
+      alert(blocked);
+      return;
+    }
 
     if (isMicEnabled) {
       if (micSourceNodeRef.current) {
@@ -339,6 +397,12 @@ function BroadcastControls({
     const ctx = audioContextRef.current;
     const dest = destinationNodeRef.current;
     if (!ctx || !dest) return;
+
+    const blocked = mediaUnavailableReason();
+    if (blocked && !isTabAudioEnabled) {
+      alert(blocked);
+      return;
+    }
 
     if (isTabAudioEnabled) {
       if (tabSourceNodeRef.current) {
@@ -703,6 +767,14 @@ function BroadcastControls({
           {joinUrl}
         </p>
 
+        {isLoopbackHost && lanOrigin && (
+          <p className="body-sm" style={{ textAlign: "center", margin: 0 }}>
+            Keep this console on <code>localhost</code> — the microphone needs
+            it. The link above already points at this machine&rsquo;s network
+            address so attendees can reach it.
+          </p>
+        )}
+
         {joinUrlIsLocalOnly && (
           <p className="hint" role="alert" style={{ textAlign: "left" }}>
             <svg
@@ -723,11 +795,11 @@ function BroadcastControls({
             <span>
               <strong>This link only works on this computer.</strong> It points
               at <code>localhost</code>, which on a phone means the phone
-              itself. Reopen this page using this machine&rsquo;s network
-              address instead &mdash; run <code>ipconfig</code> and use the
-              IPv4 address, e.g.{" "}
-              <code>http://192.168.x.x:3000</code> &mdash; then share the QR
-              code again.
+              itself, and no network address could be detected automatically.
+              Run <code>ipconfig</code>, take the IPv4 address, and give
+              attendees{" "}
+              <code>http://&lt;that-address&gt;:3000/session/{sessionId}/watch</code>{" "}
+              by hand.
             </span>
           </p>
         )}

@@ -73,6 +73,7 @@ server is the control plane and also hosts the translator bots in-process.
 | `GET /api/translate/status` | Per-language status + `subscriberCount` (organizer polls every 3s) |
 | `POST /api/translate/unsubscribe` | POST-only so `navigator.sendBeacon` can call it on unload |
 | `GET /api/auth/status` | Whether `BROADCAST_PASSWORD` is set |
+| `GET /api/network` | Server's LAN IPv4, so the QR code can point somewhere a phone can reach |
 
 ## Session lifecycle
 
@@ -172,6 +173,30 @@ requires a dev-server restart, which clears all in-memory sessions.
 `next build` / `next start` are unaffected by this setting -- and production
 bundles are far smaller, which matters over a phone hotspot (the dev
 react-dom chunk alone is ~1 MB).
+
+### The localhost / LAN split
+
+These two requirements pull in opposite directions:
+
+- The **organizer** needs a *secure context* for `navigator.mediaDevices`.
+  Browsers grant that only on HTTPS or `localhost`. On plain
+  `http://192.168.x.x` the object is `undefined` and the microphone cannot be
+  opened at all.
+- The **attendee** needs an address their phone can actually reach, which
+  `localhost` never is -- there it means the phone itself.
+
+So for LAN testing: run the console on `http://localhost:3000` and let
+attendees use `http://<LAN-IP>:3000`. This is safe because the watch page
+renders `<LiveKitRoom audio={false} video={false} />` and never calls
+`getUserMedia`; listeners do not need a secure context.
+
+`GET /api/network` exists for this: the browser cannot see the machine's
+interfaces, so the server reports its LAN IPv4 (private ranges preferred over
+VPN or virtual adapters) and the broadcast page builds the QR code from that
+while staying on localhost itself.
+
+A Cloudflare tunnel collapses the split -- one HTTPS origin satisfies both --
+which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
 
 ## Known limits
 

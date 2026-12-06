@@ -69,7 +69,12 @@ export class TranslationBridge {
   private readonly geminiApiKey: string;
   private readonly geminiModel: string = "gemini-3.5-live-translate-preview";
   private readonly sampleRate: number = 24000; // Gemini outputs 24kHz
-  private readonly inputSampleRate: number = 48000; // LiveKit default
+  // Live Translate specifies 16kHz mono PCM input. LiveKit tracks arrive at
+  // 48kHz, but AudioStream resamples natively when asked for a rate, so we
+  // ask for 16kHz rather than sending 48kHz and declaring it in the mimeType.
+  // Sending an unsupported rate produced translations unrelated to the
+  // speech, which is what an off-by-3x playback rate sounds like to the model.
+  private readonly inputSampleRate: number = 16000;
   private readonly channels: number = 1;
 
     // LiveKit config
@@ -430,6 +435,9 @@ export class TranslationBridge {
     const setupMessage = {
       setup: {
         model: `models/${this.geminiModel}`,
+        // What Gemini heard. Without this there is no way to tell a
+        // mis-heard input apart from a bad translation.
+        inputAudioTranscription: {},
         outputAudioTranscription: {},
         ...(this.systemInstruction
           ? {
@@ -523,6 +531,15 @@ export class TranslationBridge {
             this.queueAudioFrame(part.inlineData.data);
           }
         }
+      }
+
+      // Input transcription: what Gemini believes the speaker said. Compare
+      // this with the speech to tell an audio problem from a translation one.
+      if (serverContent?.inputTranscription?.text) {
+        console.log(
+          `[TranslationBridge:${this.targetLanguage}] Heard (${serverContent.inputTranscription.languageCode || "?"}):`,
+          serverContent.inputTranscription.text.slice(0, 120)
+        );
       }
 
       // Handle output transcription (separate field from modelTurn)

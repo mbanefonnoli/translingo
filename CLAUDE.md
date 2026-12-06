@@ -232,10 +232,15 @@ which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
   (b) departure is released through the idempotent `release()` helper, guarded
   by `releasedRef`, because unmount and `beforeunload` can both fire for one
   departure. Do not add unsubscribe calls outside `LanguageSelector`.
-- Input audio is sent at **48kHz**, but the Live Translate docs specify
-  **16kHz** mono PCM input. It currently works because the rate is declared in
-  the `mimeType`, but this is undocumented territory and a plausible cause of
-  quality or latency regressions.
+- *Input sample rate — fixed, do not regress.* Audio is sent at **16kHz**, the
+  rate Live Translate specifies. The upstream example sent 48kHz and declared
+  it in the `mimeType`; translations then came back unrelated to the speech,
+  which is what a 3x playback-rate error sounds like to the model.
+  `AudioStream` resamples natively when given a `sampleRate`, so ask it for
+  16000 rather than resampling by hand or sending the track rate.
+  `inputAudioTranscription` is enabled and logged as `Heard (xx): ...` — if
+  translations look wrong again, read that line first: garbled input means an
+  audio problem, clean input means a translation problem.
 - `reconnectGemini` retries forever with a fixed 1–5s delay and no attempt
   cap, so a persistent Gemini outage becomes an unbounded reconnect loop.
 - `npm run lint` reports **20 pre-existing problems** (16 errors, 4 warnings)
@@ -249,8 +254,9 @@ which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
 
 **Product and compliance**
 
-- `inputAudioTranscription` is not enabled, so there are no original-language
-  subtitles — only translated ones.
+- `inputAudioTranscription` is enabled and logged server-side, but is not yet
+  surfaced to attendees, so there are still no original-language subtitles in
+  the UI — only translated ones.
 - `echoTargetLanguage` is hardcoded `true`, so a listener whose language matches
   the speaker hears a parroted copy rather than silence. Docs warn this can
   introduce artifacts from background noise.

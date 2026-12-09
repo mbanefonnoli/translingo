@@ -366,7 +366,17 @@ function BroadcastControls({
     } else {
       try {
         await ctx.resume();
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // Explicit constraints rather than `audio: true`. Echo cancellation
+        // is the second line of defence against feedback: it removes what
+        // this browser is playing, which matters if a listener's phone is
+        // sitting near the speaker's microphone.
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
         micStreamRef.current = stream;
 
         const source = ctx.createMediaStreamSource(stream);
@@ -1084,6 +1094,14 @@ export default function BroadcastPage({
         audio={false}
         token={token}
         serverUrl={livekitUrl}
+        // autoSubscribe defaults to TRUE, which made the organizer subscribe
+        // to every translator bot's audio. The browser then played those
+        // translations out of the laptop speakers, the open microphone picked
+        // them up, and the loop fed back into the mix — so the Romanian
+        // bridge ended up hearing French and every translation degenerated
+        // into filler. This page renders no remote audio and only ever counts
+        // remote participants, so it should subscribe to nothing.
+        connectOptions={{ autoSubscribe: false }}
         options={{ disconnectOnPageLeave: false }}
         style={{
           display: "flex",

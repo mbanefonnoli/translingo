@@ -242,6 +242,21 @@ which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
   `inputAudioTranscription` is enabled and logged as `Heard (xx): ...` — if
   translations look wrong again, read that line first: garbled input means an
   audio problem, clean input means a translation problem.
+- *Translator feedback loop — fixed, do not regress.* The broadcast page MUST
+  connect with `autoSubscribe: false`. LiveKit defaults it to **true**, which
+  made the organizer subscribe to every `translator-<lang>` track; the browser
+  played those translations through the laptop speakers, the open microphone
+  picked them up, and the loop re-entered the published mix. Symptom: with no
+  language selected the audio is clean, but as soon as attendees pick
+  languages the translations degenerate into filler ("So, like, right? Like,
+  right?"), and `Heard (en):` lines on one bridge show words from *another*
+  bridge's target language. That cross-language evidence in the input
+  transcript is the signature — look for it first. The broadcast page renders
+  no remote audio and only counts remote participants, so it must subscribe to
+  nothing. `getUserMedia` also requests `echoCancellation`, `noiseSuppression`
+  and `autoGainControl` explicitly as a second line of defence, which matters
+  when a listener's phone is near the speaker's microphone — the reason the
+  watch page insists on headphones.
 - *Playout latency — tuned, do not regress.* `AudioSource` defaults to a
   **1000ms** playout queue and `captureFrame` only resolves once there is room
   in it, so during continuous speech the queue sits near full and listeners

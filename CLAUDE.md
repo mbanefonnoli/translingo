@@ -199,6 +199,37 @@ while staying on localhost itself.
 A Cloudflare tunnel collapses the split -- one HTTPS origin satisfies both --
 which is the reason `*.trycloudflare.com` is in `allowedDevOrigins`.
 
+## Deploying to Cloud Run
+
+A Cloudflare tunnel cannot keep the app reachable with the laptop closed --
+it only forwards traffic to a process running on this machine. Hosting is
+the only answer, and Cloud Run is the one the stack fits: the app needs a
+long-lived Node process with native modules and hour-long WebSockets, which
+rules out Workers, Pages and Vercel (see Known limits).
+
+```powershell
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+.\scripts\deploy-cloud-run.ps1
+```
+
+`scripts/deploy-cloud-run.ps1` reads `.env.local`, puts the four secret
+values in Secret Manager (never in the image or in git), grants the runtime
+service account access, and deploys. Re-run it to ship a new version.
+
+The deploy flags are not optional:
+
+| Flag | Why |
+| :--- | :--- |
+| `--max-instances 1` | `TranslationSessionManager` is an in-memory singleton. A second instance cannot see the first's sessions, and attendees get "session not found" |
+| `--no-cpu-throttling` | Keeps CPU allocated between WebRTC packets; without it the bridges stall between requests |
+| `--timeout 3600` | Sessions are long-lived, not request-shaped |
+| `--min-instances 0` | Scales to zero, so an idle service costs nothing |
+
+`LIVEKIT_URL` is passed as a plain env var; the other four go through
+Secret Manager. Cloud Run requires a billing account even to stay inside the
+free tier.
+
 ## Known limits
 
 **State and scale**

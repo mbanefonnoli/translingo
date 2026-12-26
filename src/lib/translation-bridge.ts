@@ -85,12 +85,24 @@ export class TranslationBridge {
    * and every listener hears the translation up to a second later than
    * necessary, on top of the model's own latency.
    *
-   * 250ms still absorbs the burstiness of Gemini's output (it generates
-   * faster than real time within a turn) while cutting most of that delay.
-   * Lower it for less lag at the risk of audible gaps; raise it if listeners
-   * report choppy audio on a poor network.
+   * But too small a buffer underruns: the queue empties between bursts and
+   * listeners hear silence, then a rush as it refills. That is heard as
+   * stop-start choppiness rather than lag, and it gets worse the further the
+   * listener is from the server.
+   *
+   * 400ms is the default compromise. Override with the PLAYOUT_QUEUE_MS
+   * environment variable (clamped to 100-2000) so it can be tuned on a
+   * deployed service without a rebuild:
+   *   choppy / cutting out  -> raise it  (600, 800)
+   *   smooth but too late   -> lower it  (300, 250)
+   * A value only matters relative to the network path; a LAN can hold 250ms
+   * that an intercontinental hop cannot.
    */
-  private readonly playoutQueueMs: number = 250;
+  private readonly playoutQueueMs: number = (() => {
+    const raw = Number(process.env.PLAYOUT_QUEUE_MS);
+    if (Number.isFinite(raw) && raw >= 100 && raw <= 2000) return raw;
+    return 400;
+  })();
 
   /** Logged-once guard so a drifting queue does not spam the console. */
   private queueDriftWarned: boolean = false;

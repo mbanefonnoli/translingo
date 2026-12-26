@@ -292,10 +292,22 @@ free tier.
   **1000ms** playout queue and `captureFrame` only resolves once there is room
   in it, so during continuous speech the queue sits near full and listeners
   hear everything up to a second late on top of the model's own latency. The
-  bridge now passes `playoutQueueMs = 250`. Lower it for less lag at the risk
-  of audible gaps; raise it if listeners report choppy audio. A warning is
-  logged once when the queue exceeds 90% of its size, which means the bridge
-  is running behind real time.
+  bridge defaults to **400ms**, overridable with the `PLAYOUT_QUEUE_MS`
+  environment variable (clamped 100-2000) so a deployed service can be tuned
+  without a rebuild. The two failure modes are opposite and are diagnosed by
+  ear, not by the same fix:
+  **smooth but late** -> lower it; **stop-start with silences and catch-up**
+  -> raise it, because the queue is underrunning. 250ms was tried and proved
+  too tight for a phone on an intercontinental path. A warning is logged once
+  when the queue exceeds 90% of its size, meaning the bridge is running
+  behind real time; **absence** of that warning alongside choppy audio points
+  at underrun, not overrun.
+
+  On Cloud Run, choppiness has a second and more likely cause: CPU allocation
+  set to "only during request processing". The bridges do their work between
+  HTTP requests, over WebSockets, so a throttled container is frozen
+  mid-sentence and thaws in bursts. `--no-cpu-throttling` / "CPU is always
+  allocated" is mandatory, and no amount of extra vCPU substitutes for it.
 - `reconnectGemini` retries forever with a fixed 1–5s delay and no attempt
   cap, so a persistent Gemini outage becomes an unbounded reconnect loop.
 - `npm run lint` reports **20 pre-existing problems** (16 errors, 4 warnings)
